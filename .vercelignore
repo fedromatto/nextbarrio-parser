@@ -1,4 +1,6 @@
 .DS_Store
+.tmp.driveupload
+.tmp.drivedownload
 .claude
 __pycache__
 *.pyc

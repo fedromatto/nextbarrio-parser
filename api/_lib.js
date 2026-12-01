@@ -238,7 +238,10 @@ ${listingText}`;
 
   const result = await fetchClaudeWithRetry({ apiKey, prompt });
 
-  const responseText = result.content?.map(part => part.text || "").join("\n") || "";
+  if (result.stop_reason === "max_tokens") {
+    throw new Error("Claude response was truncated before parsing completed");
+  }
+  const responseText = result.content?.filter(part => part.type === "text").map(part => part.text).join("\n") || "";
   const jsonMatch = responseText.match(/\{[\s\S]*\}/);
   if (!jsonMatch) throw new Error("Could not parse Claude response as JSON");
   return JSON.parse(jsonMatch[0]);
@@ -247,8 +250,8 @@ ${listingText}`;
 async function fetchClaudeWithRetry({ apiKey, prompt }) {
   const maxAttempts = Number(process.env.CLAUDE_MAX_ATTEMPTS || 2);
   const models = uniqueValues([
-    process.env.CLAUDE_MODEL || "claude-sonnet-4-5",
-    process.env.CLAUDE_FALLBACK_MODEL || "claude-haiku-4-5"
+    process.env.CLAUDE_MODEL || "claude-sonnet-5-5",
+    process.env.CLAUDE_FALLBACK_MODEL || "claude-haiku-5-5"
   ]);
   let lastError = null;
 
@@ -264,13 +267,20 @@ async function fetchClaudeWithRetry({ apiKey, prompt }) {
       }
     }
 
-    if (!isRetryableClaudeError(lastError)) break;
+    const modelUnavailable = lastError.upstreamStatus === 404 && lastError.type === "not_found_error";
+    if (!isRetryableClaudeError(lastError) && !modelUnavailable) break;
   }
 
   throw lastError;
 }
 
 async function fetchClaude({ apiKey, prompt, model }) {
+  // Keep extraction fast and reserve the output budget for JSON on the new models.
+  const modelSettings = model === "claude-sonnet-5-5"
+    ? { thinking: { type: "between_tools" }, output_config: { effort: "low" } }
+    : model === "claude-haiku-5-5"
+      ? { output_config: { effort: "low" } }
+      : {};
   const response = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -280,7 +290,8 @@ async function fetchClaude({ apiKey, prompt, model }) {
     },
     body: JSON.stringify({
       model,
-      max_tokens: 2000,
+      max_tokens: 4096,
+      ...modelSettings,
       messages: [{ role: "user", content: prompt }]
     })
   });
